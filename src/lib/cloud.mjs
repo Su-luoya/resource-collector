@@ -131,13 +131,23 @@ export const createClient = ({ url, key, fetchImpl = fetch, schema = 'public' })
       if (!links.length) return;
       await request('POST', '/links', { body: links.map(toRow), prefer: 'return=minimal' });
     },
+    // 恢复时即便刚有人插入了同一主键，也只跳过，不覆盖。
+    restoreLinks: async (links) => {
+      if (!links.length) return 0;
+      const inserted = await request('POST', '/links?on_conflict=url&select=url', {
+        body: links.map(toRow), prefer: 'resolution=ignore-duplicates,return=representation',
+      });
+      return inserted.length;
+    },
     updateLink: async (url, patch) => {
       const updated = await request('PATCH', `/links?url=eq.${encodeURIComponent(url)}&select=url`, { body: patch, prefer: 'return=representation' });
       if (updated?.length !== 1) throw new Error(`没有更新到原记录：${url}`);
     },
     deleteLink: async (url) => {
-      const deleted = await request('DELETE', `/links?url=eq.${encodeURIComponent(url)}&select=url`, { prefer: 'return=representation' });
-      if (deleted?.length !== 1) throw new Error(`没有删除到原记录：${url}`);
+      const deleted = await request('DELETE', `/links?url=eq.${encodeURIComponent(url)}&select=*`, { prefer: 'return=representation' });
+      if (Array.isArray(deleted) && !deleted.length) return null;
+      if (deleted?.length !== 1) throw new Error(`删除结果异常：${url}`);
+      return fromRow(deleted[0]);
     },
     listLinks: async () => (await selectAll('links')).map(fromRow),
     listStatus: async () => (await selectAll('link_status')).map(fromStatusRow),

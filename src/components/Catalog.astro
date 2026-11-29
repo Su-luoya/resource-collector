@@ -3,12 +3,14 @@
 // 页面只负责算出「这一页有哪些卡片、哪些轴」，markup 不重复写两遍。
 import Base from '../layouts/Base.astro';
 import { base, SITE_NAME } from '../lib/site';
-import { THEMES } from '../lib/theme.mjs';
+import { BASIC_THEMES, EXTRA_THEMES } from '../lib/theme.mjs';
+import ThemeOption from './ThemeOption.astro';
 import {
   SECTIONS,
   hostOf,
   iconFor,
   statusOf,
+  syncedAt,
   searchText,
   facetAttrs,
   badgeLabels,
@@ -59,13 +61,16 @@ const total = cards.length;
 
 /** 「待看」是一个全局状态轴，与分区无关；没有条目就整行不要出 */
 const unread = unreadCount(cards);
-const rows = unread
+const rows: FacetRow[] = unread
   ? [...facetRows, { id: 'read', label: '状态', hint: '待看标记随资源一起发布', values: [{ id: 'unread', label: '待看', count: unread }] }]
   : facetRows;
+const visibleFacets = rows.map((row) => ({ ...row, values: row.values.filter((v) => v.count > 0) }))
+  .filter((row) => row.values.length > 0);
 
 /** 编辑层只在 dev 存在：markup 条件渲染，逻辑用动态 import，构建时整块被摇掉。
  *  data-facets 只有 dev 编辑层读，线上不输出。 */
 const DEV = import.meta.env.DEV;
+if (DEV) Astro.response.headers.set('X-Catalog-Version', syncedAt);
 const title = heading === SITE_NAME ? SITE_NAME : `${heading} · ${SITE_NAME}`;
 const description = `${heading}：${total} 条资源${hint ? `（${hint}）` : ''}，可搜索与按分类筛选。`;
 const jsonHref = `${base}links.json`;
@@ -111,29 +116,11 @@ const rssHref = `${base}rss.xml`;
         </svg>
       </button>
       <div class="theme-menu" id="theme-menu" hidden>
-        {
-          THEMES.map((theme) => (
-            <button
-              class="theme-opt"
-              type="button"
-              data-theme-value={theme.id}
-              title={theme.label}
-              aria-label={theme.label}
-            >
-              {theme.id === 'auto' ? (
-                <span class="theme-tile theme-tile-auto">
-                  <span class="theme-chip" data-theme="light" />
-                  <span class="theme-chip" data-theme="dark" />
-                  {theme.label}
-                </span>
-              ) : (
-                <span class="theme-tile" data-theme={theme.id}>
-                  {theme.label}
-                </span>
-              )}
-            </button>
-          ))
-        }
+        {BASIC_THEMES.map((theme) => <ThemeOption theme={theme} />)}
+        <details class="theme-more">
+          <summary>更多配色</summary>
+          <div class="theme-extra">{EXTRA_THEMES.map((theme) => <ThemeOption theme={theme} />)}</div>
+        </details>
       </div>
     </div>
   </div>
@@ -160,10 +147,10 @@ const rssHref = `${base}rss.xml`;
     </nav>
 
     {
-      facetRows.length > 0 && (
+      visibleFacets.length > 0 && (
         <div class="facets">
           <div class="sidebar-heading">筛选资源</div>
-          {rows.map((row) => (
+          {visibleFacets.map((row) => (
             <section class="facet-row" role="group" aria-label={`按${row.label}筛选`}>
               <div class="facet-heading">
                 <span class="facet-name">{row.label}</span>
@@ -214,9 +201,8 @@ const rssHref = `${base}rss.xml`;
         <button type="button" id="dev-maintenance">链接维护</button>
         <button type="button" id="dev-publish">发布</button>
         <button type="button" id="dev-scan">查重</button>
-        <button type="button" id="dev-import">导入书签文件</button>
+        <button type="button" id="dev-restore" hidden>恢复上次删除</button>
         <a id="dev-capture" href="#" title="拖到书签栏：在任何页面点它，就把当前地址带回来收录">收录书签</a>
-        <input id="dev-import-file" type="file" accept=".html,text/html" hidden />
         <span id="dev-state" role="status"></span>
         <span class="dev-hint">⌘K 命令</span>
       </div>
@@ -407,9 +393,10 @@ const rssHref = `${base}rss.xml`;
       <dialog id="dev-batch-dialog" class="dev-dialog">
         <section class="dev-batch">
           <h3>批量导入</h3>
-          <p>每行一个 URL，每批最多 20 条。系统并发抓取标题和简介，已存在及本批重复的 URL 会跳过。</p>
+          <p>选择浏览器导出的书签 HTML，或粘贴 URL（每批最多 20 条）。已存在或重复的链接会跳过。</p>
+          <label class="dev-file-label">导入书签文件 <input id="dev-import-file" type="file" accept=".html,.htm,text/html" /></label>
           <p>草稿只保留在当前页面内存中；逐条确认分类后，整批才会一次写入。</p>
-          <textarea id="dev-batch-urls" rows="8" spellcheck="false" placeholder="https://example.com/a&#10;https://example.com/b"></textarea>
+          <textarea id="dev-batch-urls" aria-label="待导入的 URL" rows="8" spellcheck="false" placeholder="https://example.com/a&#10;https://example.com/b"></textarea>
           <div id="dev-batch-progress" class="dev-progress" hidden></div>
           <p id="dev-batch-msg" class="dev-maintenance-reason" role="status"></p>
           <div id="dev-batch-skipped" class="dev-batch-skipped"></div>
@@ -486,8 +473,9 @@ const rssHref = `${base}rss.xml`;
           </div>
           <div id="dev-import-list" class="dev-scan-list"></div>
           <div class="dev-import-foot">
-            <p id="dev-import-msg" class="dev-import-msg"></p>
-            <button type="button" id="dev-import-commit" class="dev-primary">导入</button>
+            <p id="dev-import-msg" class="dev-import-msg" role="status"></p>
+            <button type="button" id="dev-import-ready" hidden>只导入已就绪的条目</button>
+            <button type="button" id="dev-import-commit" class="primary">导入</button>
           </div>
         </section>
       </dialog>

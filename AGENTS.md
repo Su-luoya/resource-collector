@@ -24,7 +24,7 @@ Stacks（个人网络书库 / 书签收藏）+ GitHub Pages 展示站。数据�
 
 - 不收录带登录态的控制台、付费后台、校内门户、机场/代理订阅链接；服务类只放官网首页。
 - **按分面分类归类**，不要层叠：先定 `section`（进哪几页，可多值——tidy-finance 既是数据处理代码又是包，就 `[data, metrics]`），再写该分区的 `facets`。分区按主题切分（计量实证 / 机器学习 / 金融与宏观 / 投资与理财 / 文献搜索 / 数据 / 工具 / 写作与排版 / AI 与 Agent / 学者主页，平级），判断优先级是「资源主体是什么」，不是「页面长得像什么」——一个包的官方文档站算它所属主题页的 `pkg`，讲怎么用它才是 `doc`；金融宏观的数据双挂到 `finance`。`finance` 是研究向（定价库、论文、学术数据），`invest` 是操作向（行情、申购限额、基金筛选、回测与理财计算器）：网页上查一下就用的监控页与筛选器归 `invest`，不是 `tools`；模型 API、算力平台、AI 导航与 agent 技能统一归 `ai`，不是 `tools/service`。
-- 不新建分区或分类：先改 `src/data/taxonomy.json` 的 `sections`（id + label + hint + badge + facets），再加到数据里，否则 `npm run check` 与构建都报错。分区页路由由它生成，加第 10 块不用写新页面。
+- 不新建分区或分类：先改 `src/data/taxonomy.json` 的 `sections`（id + label + hint + badge + facets），再加到数据里，否则 `npm run check` 与构建都报错。分区页路由由它生成，加第 10 块不用写新页面；同代号同名的取值跨分区会自动合成 `/t/<取值>/` 一页（`src/lib/tags.mjs`）；同代号异名的详情标签回各自分区筛选，旧取值地址只列选择。
 - 学者页的 `field` 判不出来就留 `[]`，不要为了填满而编造研究方向。
 - 「最近 7 天」只是浏览层的视图，不新增分区、不改卡片结构；`added` 是收录日期（不改成「最后修改」）。置顶功能已下线（`pin` 字段整体移除），不要再加回来。
 - 详情页地址由 URL 派生（`src/lib/slug.mjs` 的 `slugMap`），YAML 里**不存 slug 字段**：改 URL 就等于换地址，同一个地址永远得到同一个 slug（撞车按 URL 排序补 `-2`，与行序无关）。
@@ -43,17 +43,18 @@ Stacks（个人网络书库 / 书签收藏）+ GitHub Pages 展示站。数据�
 - `src/lib/cloud.mjs` / `cloud-sync.mjs` — 行 ↔ 内部对象的转换、PostgREST 封装、`.cache/links.json` 的拉取与写入
 - `src/data/taxonomy.json` — 分区与分类词表：`sections`（分区 → 各自的 facets 轴与取值，`badge` 指定卡片徽标用哪条轴）
 - `src/lib/links.ts` — 词表加载、分区过滤与计数、徽标文案、排序（转出 `compareNewest`）、搜索文本、图标表读取
-- `src/lib/ordering.mjs` — 卡片排序规则：时间倒序、同日期按标题；浏览页与 `filter.ts` 的卡片重排共用同一份实现
+- `src/lib/ordering.mjs` — 卡片排序规则：有自由搜索词时先排标题匹配；同档及无搜索词时按时间倒序、同日期按标题；浏览页与 `filter.ts` 的卡片重排共用同一份实现
 - `src/components/Catalog.astro` — 首页与分区页共用的页面骨架（导航 / chips / 卡片墙 / dev 表单）
-- `src/pages/index.astro` — 全部条目；`src/pages/[section].astro` — 10 个分区页（路由由 taxonomy 生成）
+- `src/pages/index.astro` — 全部条目；`src/pages/[section].astro` — 10 个分区页（路由由 taxonomy 生成）；`src/pages/t/[value].astro` — 跨分区的取值页（同一个 `lang: python` 合并成一页）
+- `src/lib/tags.mjs` — 取值索引：按完整词表辨别取值是否同名；同名聚合、异名留分区选择
 - `src/client/filter.ts` — 客户端筛选：轴从 chip 的 `data-facet` 读，首页只有 section 一条轴；还负责卡片重排、搜索高亮、最近 7 天开关、待看开关
 - `src/client/top.ts` — 回到顶部按钮（`#to-top`）：滚过一屏才出现，尊重 reduced-motion
 - `src/client/search.ts` — 搜索框解析：分面前缀（`#scholar` 之类）、`domain:`、`is:`、`unread` 伪轴，以及标题/简介/域名的匹配与排序
 - `src/pages/l/[slug].astro` — 每条资源的详情页（页数随数据走，由 slug 派生）；`src/lib/slug.mjs` 负责生成地址
-- `src/pages/sitemap.xml.ts` — 静态 sitemap（首页 / 10 个分区 / 每条资源详情页）
+- `src/pages/sitemap.xml.ts` — 静态 sitemap（首页 / 10 个分区 / 取值页 / 每条资源详情页）
 - `src/styles/global.css` — 全部样式（含深浅色变量）
 - `scripts/validate.mjs` / `check-links.mjs` / `fetch-icons.mjs`（图标脚本的失败缓存规则在 `src/lib/icon-cache.mjs`）
-- `src/middleware.ts` — dev-only 的 `/api/meta|ai-draft|batch-meta|batch-add|duplicates|duplicates-scan|import-bookmarks|edit|status|publish-preview|maintenance|recheck|publish|task`（构建与线上完全不生效；`api/meta` 的响应里带 `rules` 落点建议）
+- `src/middleware.ts` — dev-only 的 `/api/meta|ai-draft|batch-meta|batch-add|duplicates|duplicates-scan|import-bookmarks|edit|last-deletion|status|publish-preview|maintenance|recheck|publish|task`（构建与线上完全不生效；`api/meta` 的响应里带 `rules` 落点建议）
 - `src/lib/dev-task.mjs` — 长任务状态机（步骤 / 子项进度 / 日志 / 结果 / 清理），`middleware.ts` 与 `src/dev/task.ts` 共用同一份快照形状
 - `src/lib/link-data.mjs` — 键规范化、URL 规范化与行校验（section + 嵌套 facets）的共用实现（`src/middleware.ts` 与 `scripts/validate.mjs` 都用它，两边规则不会漂移）
 - `src/lib/link-maintenance.mjs` — 链接探测、永久重定向自动修复与维护待办，周检脚本和 dev 单条复查共用
@@ -64,7 +65,7 @@ Stacks（个人网络书库 / 书签收藏）+ GitHub Pages 展示站。数据�
 - `src/lib/link-rules.mjs` — 采集用的域名规则表（`suggestFor`）：arxiv/ssrn/nber 等 → `lit/stream`、scholar.google → `lit/search`、fred/kaggle → `data`、pypi/npm 等注册表 → `tools/lib`、substack/medium → `tools/blog`，认不出返回 `null`；规则命中只给分区与分类，不给简介
 - `src/lib/bookmarks-html.mjs` — 浏览器书签 HTML 的解析（`parseBookmarks` → `{ items, skipped, total }`）与标题清洗（`tidyTitle`），导入前只产草稿不写盘
 - 「收录书签」：dev 工具条的 `#dev-capture` 在 `src/dev/editor.ts` 里现场拼一段 `javascript:`，把当前页地址与标题用 `?add=&title=` 带回预览站；页面载入时读到这两个参数就直接开新增表单。没有服务端参与，也没有单独的脚本文件
-- `src/dev/editor.ts` + `src/dev/editor.css` — 预览站里的表单（新增/编辑/删除、抓元信息、AI 生成）、批量导入、卡片多选与撤销、`⌘K` 命令面板，仅 dev 加载
+- `src/dev/editor.ts` + `src/dev/editor.css` — 预览站里的表单（新增/编辑/删除、抓元信息、AI 生成）、批量导入、卡片多选；`src/dev/editor-recovery.ts` 的即时撤销与「恢复上次删除」共用本机快照；`⌘K` 命令面板，仅 dev 加载
 - `src/dev/editor-scan.ts` / `editor-import.ts` / `editor-maintenance.ts` / `editor-publish.ts` — 四个对话框各自一个文件（全库查重、书签导入、链接维护、发布与任务进度）；`editor-shared.ts` 放共用的元素查找、小工具与 `Deps`（`send` / `say` / `flash` / `refresh` / `guardBatch` / `openForm`），由 `editor.ts` 的 `init` 造好再分发
 - `src/dev/task.ts` / `src/dev/toast.ts` / `src/dev/command-palette.ts` — 仅 dev：任务进度渲染、右下角提示队列（可带撤销/重试）、⌘K 命令面板
 - `.github/workflows/deploy.yml`（push 即部署）、`link-check.yml`（每周链接体检并提交结果）

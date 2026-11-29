@@ -78,7 +78,7 @@ const nav = (l.section[0] ? neighbors(l, links, l.section[0]) : { prev: null, ne
 
     <div class="detail-tags">
       {sections.map((s) => <a class="tag" href={`${base}${s.id}/`}>{s.label}</a>)}
-      {tags.map((t) => <a class="tag" href={t.href} title={`在「${SECTION_LABEL[t.sid] ?? t.sid}」里只看这一类`}>{t.label}</a>)}
+      {tags.map((t) => <a class="tag" href={t.href} title={`${t.scope}标为「${t.label}」的条目`}>{t.label}</a>)}
     </div>
 
     <div class="detail-actions">

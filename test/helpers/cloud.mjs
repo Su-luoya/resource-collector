@@ -65,6 +65,11 @@ export const startFakeCloud = async ({ links = [], status = [], icons = [] } = {
 
       if (req.method === 'POST') {
         const rows = Array.isArray(body) ? body : [body];
+        if (table === 'links' && req.headers.prefer?.includes('resolution=ignore-duplicates')) {
+          const inserted = rows.filter((row) => !store.has(row.url));
+          for (const row of inserted) store.set(row.url, row);
+          return reply(201, inserted.map(({ url }) => ({ url })));
+        }
         if (table === 'links' && rows.some((r) => store.has(r.url)) && !req.headers.prefer?.includes('resolution=merge-duplicates')) {
           return reply(409, { message: 'duplicate url' });
         }
@@ -78,9 +83,10 @@ export const startFakeCloud = async ({ links = [], status = [], icons = [] } = {
 
       if (req.method === 'DELETE') {
         if (filter.startsWith('eq.')) {
-          const deleted = store.delete(key);
+          const deleted = store.get(key);
+          store.delete(key);
           if (table === 'links') tables.link_status.delete(key);
-          if (req.headers.prefer?.includes('return=representation')) return reply(200, deleted ? [{ url: key }] : []);
+          if (req.headers.prefer?.includes('return=representation')) return reply(200, deleted ? [url.searchParams.get('select') === 'url' ? { url: key } : deleted] : []);
         } else if (url.searchParams.get('host')?.startsWith('in.(')) {
           const list = url.searchParams.get('host').slice(4, -1);
           for (const raw of list.match(/"[^"]*"/g) ?? []) store.delete(raw.slice(1, -1));

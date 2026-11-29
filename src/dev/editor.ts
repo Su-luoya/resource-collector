@@ -15,10 +15,12 @@ import {
   type DuplicateReply,
   type MetaReply,
   type Row,
+  type DeletionInfo,
   type Skipped,
 } from './editor-shared';
 import { setupImport } from './editor-import';
 import { setupMaintenance } from './editor-maintenance';
+import { setupRecovery } from './editor-recovery';
 import { setupPublish } from './editor-publish';
 import { setupScan } from './editor-scan';
 import { emptyTask, pollTask, renderTask } from './task';
@@ -80,6 +82,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
   let batchActive = false;
   let batchDrafts: Draft[] = [];
   let batchReviewed: Draft[] = [];
+  let bookmarkBatch = false;
   let batchIndex = 0;
   let batchSkippedRows: Skipped[] = [];
 
@@ -114,8 +117,18 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     }
   }
 
-  /** 写库后缓存已刷新；Vite 会让页面模块失效，稍等整页刷新即可 */
-  const refresh = () => setTimeout(() => location.reload(), 150);
+  // 缓存已落盘不等于 Vite 已换掉旧页面模块；等到页面读到本次写入再重载。
+  const refresh = async ({ syncedAt }: ApiReply) => {
+    const deadline = Date.now() + 3000;
+    while (syncedAt && Date.now() < deadline) {
+      try {
+        const page = await fetch(location.href, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(1000) });
+        if ((page.headers.get('X-Catalog-Version') ?? '') >= syncedAt) break;
+      } catch { break; }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    location.reload();
+  };
 
   /** 写盘会让页面立刻重载，Toast 来不及看。把提示存进 sessionStorage，重载后补弹。 */
   const FLASH_KEY = 'dev-flash';
@@ -228,6 +241,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
   const dropCard = (targetUrl: string) => {
     const card = cardEls.find((item) => (item.getAttribute('href') ?? '') === targetUrl);
     if (!card) return;
+    if (pickedRows.has(targetUrl)) setPick(card, false);
     // 卡片外面还包着一层 .card-slot（给「详情」链接留位置），连带它一起去掉，否则留下一个空格子
     (card.closest('.card-slot') ?? card).remove();
     // 「显示 N / 总数」、分区与分类计数、最近 7 天全交给 filter.ts 重算：它从 DOM 现取卡片
@@ -272,65 +286,6 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     return Promise.race([task, slow]).finally(() => window.clearTimeout(timer));
   };
 
-  /** 删除后写盘会让 Vite 整页重载（实测 <150ms），Toast 会跟着文档一起没。
-   *  所以把待撤销的行存进 sessionStorage，重载后再把 Toast 摆回来，剩余时间照算。 */
-  const UNDO_KEY = 'dev-undo';
-  const UNDO_MS = 12_000;
-  const clearUndo = () => sessionStorage.removeItem(UNDO_KEY);
-
-  const offerUndo = (rows: Row[], options: { timeout?: number; at?: number } = {}) => {
-    const total = rows.length;
-    const at = options.at ?? Date.now();
-    sessionStorage.setItem(UNDO_KEY, JSON.stringify({ rows, at }));
-    toast(`已删除 ${total} 条`, {
-      tone: 'ok',
-      timeout: options.timeout ?? UNDO_MS,
-      detail: '撤销后会把这几条原样加回去',
-      action: {
-        label: '撤销',
-        run: async () => {
-          clearUndo();
-          let ok = 0;
-          const failed: string[] = [];
-          const pending = busyToast(`正在恢复 ${total} 条…`, '逐条写库，恢复完会自动刷新');
-          try {
-            for (const row of rows) {
-              pending.update(`正在恢复 ${ok + failed.length + 1}/${total} 条…`, row.title);
-              const res = await send('edit', { action: 'add', ...row });
-              if (res.ok) ok++;
-              else failed.push(`${row.title}：${res.message || '添加失败'}`);
-            }
-          } finally {
-            pending.close();
-          }
-          if (failed.length) flash(`只恢复了 ${ok}/${total} 条`, 'bad');
-          else flash(`已恢复 ${ok} 条`, 'ok');
-          refresh();
-        },
-      },
-    });
-  };
-
-  /** 页面重载后把还没过期的撤销提示接回来 */
-  const resumeUndo = () => {
-    let pending: { rows: Row[]; at: number } | null = null;
-    try {
-      pending = JSON.parse(sessionStorage.getItem(UNDO_KEY) ?? 'null') as { rows: Row[]; at: number } | null;
-    } catch {
-      pending = null;
-    }
-    if (!pending?.rows?.length) {
-      clearUndo();
-      return;
-    }
-    const left = UNDO_MS - (Date.now() - pending.at);
-    if (left < 800) {
-      clearUndo();
-      return;
-    }
-    offerUndo(pending.rows, { at: pending.at, timeout: left });
-  };
-
   for (const card of cardEls) {
     const box = document.createElement('span');
     box.className = 'dev-card-actions';
@@ -356,7 +311,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     edit.addEventListener('click', () => open(rowOf(card)));
     del.addEventListener('click', () => {
       const row = rowOf(card);
-      void remove(row.url, row.title, row);
+      void remove(row.url, row.title);
     });
 
     box.append(edit, del);
@@ -374,7 +329,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
       const url = card.getAttribute('href') ?? '';
       const on = pick.checked;
       if (event.shiftKey && lastPickedUrl) {
-        const visible = cardEls.filter((item) => item.isConnected && !item.parentElement?.hidden);
+        const visible = Array.from(document.querySelectorAll<HTMLElement>('#grid .card-slot:not([hidden]) .card'));
         const from = visible.findIndex((item) => (item.getAttribute('href') ?? '') === lastPickedUrl);
         const to = visible.indexOf(card);
         if (from >= 0 && to >= 0) {
@@ -411,10 +366,21 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     batchReviewed = [];
     batchIndex = 0;
     batchSkippedRows = [];
+    bookmarkBatch = false;
     updateBatchButton();
   };
 
   const openBatchCurrent = () => open(batchDrafts[batchIndex], undefined, true);
+
+  function startReview(drafts: Draft[], ready: Draft[], fromBookmarks: boolean) {
+    batchDrafts = drafts;
+    batchReviewed = [...ready];
+    batchIndex = 0;
+    batchActive = true;
+    bookmarkBatch = fromBookmarks;
+    updateBatchButton();
+    openBatchCurrent();
+  }
 
   async function checkUrlQuality() {
     const seq = ++qualitySeq;
@@ -484,8 +450,10 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     title.value = row?.title ?? '';
     desc.value = row?.desc ?? '';
     added.value = row?.added ?? today();
-    readBox.checked = row?.read === false;
-    const picked = row?.section?.length ? row.section : pageSection ? [pageSection] : [];
+    const bookmarkReview = isDraft && bookmarkBatch;
+    readBox.checked = bookmarkReview || row?.read === false;
+    readBox.disabled = bookmarkReview;
+    const picked = row?.section?.length ? row.section : pageSection && !bookmarkReview ? [pageSection] : [];
     for (const box of sectionBoxes) box.checked = picked.includes(box.value);
     fillFacets(row?.facets);
     syncPanels();
@@ -499,6 +467,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     saveBtn.disabled = false;
     saveBtn.textContent = isDraft ? (batchIndex === batchDrafts.length - 1 ? '校验并写入整批' : '确认，下一条') : '保存';
     const notes = [suggestedUrl && suggestedUrl !== row?.url ? '已填入建议的新地址，保存前请确认' : ''];
+    if (isDraft && bookmarkBatch) notes.push('只需补待确认的分类；最后连同已就绪的书签一起写入');
     if (isDraft && row?.hint) notes.push(row.hint);
     if (isDraft && batchIndex === 0 && batchSkippedRows.length) notes.push(`已跳过 ${batchSkippedRows.length} 条无效或重复 URL`);
     fetchMsg.textContent = notes.filter(Boolean).join(' · ');
@@ -623,7 +592,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
 
   aiBtn.addEventListener('click', () => void aiDraft(false));
 
-  async function remove(targetUrl: string, name?: string, row?: Row) {
+  async function remove(targetUrl: string, name?: string) {
     if (!guardBatch('删除其他资源')) return;
     // 写库期间卡片已是 is-busy，连点会被这里挡住，不会重复提交
     if (cardEls.find((item) => (item.getAttribute('href') ?? '') === targetUrl)?.classList.contains('is-busy')) return;
@@ -660,7 +629,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     dlg.close();
     say(res.message || '已删除');
     dropCard(targetUrl);
-    if (row) offerUndo([row]);
+    if (res.deletion) offerUndo(res.deletion);
   }
 
   saveBtn.addEventListener('click', async () => {
@@ -674,9 +643,9 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
       saveBtn.disabled = true;
       saveBtn.textContent = last ? '写入中…' : '校验中…';
       const stopPending = tickingBusy(last ? '正在写入整批…' : '正在校验这一条…', '写库通常一两秒');
-      const res = await send('batch-add', last
-        ? { rows: [...batchReviewed, draft] }
-        : { rows: [draft], dryRun: true });
+      const res = last && bookmarkBatch
+        ? await send('import-bookmarks', { commit: true, rows: [...batchReviewed, draft] })
+        : await send('batch-add', last ? { rows: [...batchReviewed, draft] } : { rows: [draft], dryRun: true });
       stopPending();
       saveBtn.disabled = false;
       saveBtn.textContent = restore;
@@ -695,7 +664,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
       resetBatch();
       batchUrls.value = '';
       flash(res.message || '已批量导入', 'ok');
-      refresh();
+      void refresh(res);
       return;
     }
 
@@ -714,11 +683,11 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     }
     dlg.close();
     flash(res.message || '已保存', 'ok');
-    refresh();
+    void refresh(res);
   });
 
   deleteBtn.addEventListener('click', () => {
-    if (editing) void remove(editing.row.url, editing.row.title, editing.row);
+    if (editing) void remove(editing.row.url, editing.row.title);
   });
   const pauseDraft = () => {
     if (batchActive) batchDrafts[batchIndex] = { ...currentDraft(), hint: batchDrafts[batchIndex].hint };
@@ -807,12 +776,13 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
       batchMsg.textContent = '每批最多 20 条，请分批导入。';
       return;
     }
-    batchStart.disabled = true;
+    const file = $<HTMLInputElement>('dev-import-file');
+    file.disabled = batchStart.disabled = true;
     batchStart.textContent = '抓取中…';
     batchSkipped.replaceChildren();
     const created = await send<{ ok: boolean; id?: string; message?: string }>('batch-meta', { urls });
     if (!created.ok || !created.id) {
-      batchStart.disabled = false;
+      file.disabled = batchStart.disabled = false;
       batchStart.textContent = '抓取草稿';
       batchMsg.textContent = created.message || '批量抓取失败';
       return;
@@ -826,7 +796,7 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
         if (state.status === 'running') say(`抓取中 ${state.progress?.done ?? 0}/${total}`);
       },
     });
-    batchStart.disabled = false;
+    file.disabled = batchStart.disabled = false;
     batchStart.textContent = '抓取草稿';
     renderTask(batchProgress, snap);
     if (snap.status !== 'ok') {
@@ -840,17 +810,14 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     }
     batchSkippedRows = res.skipped ?? [];
     renderSkipped(batchSkippedRows);
-    batchDrafts = res.drafts ?? [];
-    if (!batchDrafts.length) {
+    const drafts = res.drafts ?? [];
+    if (!drafts.length) {
       batchMsg.textContent = '没有可导入的新 URL。';
       return;
     }
-    batchReviewed = [];
-    batchIndex = 0;
-    batchActive = true;
-    updateBatchButton();
+    if (!batchDlg.open) return;
     batchDlg.close();
-    openBatchCurrent();
+    startReview(drafts, [], false);
   });
   twoStep(batchDiscardBtn, '确认放弃', () => {
     resetBatch();
@@ -891,38 +858,39 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
     if (!entries.length) return;
     selectDelete.disabled = true;
     const stopPending = busyToast(`正在删除 ${entries.length} 条…`, '逐条写库，删完可以撤销');
-    const removed: Row[] = [];
+    let deletion: DeletionInfo | null = null;
     try {
       for (const entry of entries) {
         setCardBusy(entry.row.url, true, '删除中…');
-        stopPending.update(`正在删除第 ${removed.length + 1}/${entries.length} 条…`, entry.row.title);
-        say(`正在删除 ${removed.length + 1}/${entries.length} 条…`, 'dirty');
-        const res = await send('edit', { action: 'delete', url: entry.row.url });
-        if (!res.ok) {
+        const progress = `${(deletion?.count ?? 0) + 1}/${entries.length}`;
+        stopPending.update(`正在删除第 ${progress} 条…`, entry.row.title);
+        say(`正在删除 ${progress} 条…`, 'dirty');
+        const res: ApiReply = await send('edit', { action: 'delete', url: entry.row.url, appendTo: deletion?.id });
+        if (!res.ok || !res.deletion) {
           setCardBusy(entry.row.url, false);
           toast(`删除「${entry.row.title}」失败`, { tone: 'bad', detail: res.message });
           break;
         }
-        removed.push(entry.row);
+        deletion = res.deletion;
         setPick(entry.card, false);
         dropCard(entry.row.url);
-        say(`已删除 ${removed.length}/${entries.length}`);
+        say(`已删除 ${deletion.count}/${entries.length}`);
       }
     } finally {
       stopPending.close();
       selectDelete.disabled = false;
       syncSelectBar();
     }
-    if (!removed.length) return;
-    say(`已删除 ${removed.length} 条`);
-    offerUndo(removed);
+    if (!deletion) return;
+    say(`已删除 ${deletion.count} 条`);
+    offerUndo(deletion);
   });
 
   // ---- 命令面板与快捷键 ----
   type Command = { label: string; hint: string; run: () => void };
   const commands = (): Command[] => [
     { label: '新增资源', hint: '打开新增表单', run: () => open(null) },
-    { label: '批量导入', hint: '一次粘贴多条 URL', run: () => batchBtn.click() },
+    { label: '批量导入', hint: '粘贴 URL 或选择书签 HTML', run: () => batchBtn.click() },
     { label: '链接维护', hint: '失效与重定向待确认', run: () => maintenanceBtn.click() },
     { label: '发布', hint: '校验、补图标、触发远端重建', run: () => publishBtn.click() },
     { label: '全库查重', hint: '同 URL、清参数后相同、同站点同名', run: () => scanBtn.click() },
@@ -1028,10 +996,13 @@ function init(host: HTMLElement, dlg: HTMLDialogElement) {
   // 四个对话框各自管自己的 DOM 与请求，这里只把共用的收发与工具条状态递过去
   const deps: Deps = { send, say, flash, refresh, guardBatch, openForm: open };
   setupScan(deps);
-  setupImport(deps);
+  setupImport(deps, (drafts, ready) => {
+    batchSkippedRows = [];
+    startReview(drafts, ready, true);
+  });
   void setupMaintenance(deps).load();
   setupPublish(deps);
 
-  resumeUndo();
+  const offerUndo = setupRecovery(deps);
   resumeFlash();
 }

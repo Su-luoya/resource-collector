@@ -24,5 +24,9 @@ export const THEMES = [
   { id: 'zenburn', label: 'Zenburn' },
 ];
 
+const basicIds = new Set(['auto', 'light', 'dark', 'contrast-light', 'contrast-dark']);
+export const BASIC_THEMES = THEMES.filter((theme) => basicIds.has(theme.id));
+export const EXTRA_THEMES = THEMES.filter((theme) => !basicIds.has(theme.id));
+
 /** 真正带配色的主题（去掉 auto）；首帧脚本拿它校验 localStorage 里的旧值。 */
 export const THEME_IDS = THEMES.filter((theme) => theme.id !== 'auto').map((theme) => theme.id);

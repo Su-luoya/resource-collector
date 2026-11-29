@@ -389,7 +389,7 @@ select:focus-visible {
   right: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(3, 76px);
+  grid-template-columns: repeat(2, 116px);
   gap: 6px;
   padding: 8px;
   background: var(--bg-elev);
@@ -400,6 +400,23 @@ select:focus-visible {
 
 .theme-menu[hidden] {
   display: none;
+}
+
+.theme-more {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.theme-more summary {
+  padding: 6px 2px;
+  cursor: pointer;
+}
+
+.theme-extra {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .theme-opt {

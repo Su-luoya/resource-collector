@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { THEME_IDS } from '../src/lib/theme.mjs';
+import { THEMES, THEME_IDS, BASIC_THEMES, EXTRA_THEMES } from '../src/lib/theme.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const css = readFileSync(resolve(root, 'src/styles/global.css'), 'utf8');
@@ -21,6 +21,11 @@ function vars(text) {
 }
 
 const base = vars(block(':root {'));
+
+test('基础层只留常用与高对比，其余配色全保留', () => {
+  assert.deepEqual(BASIC_THEMES.map((t) => t.id), ['auto', 'light', 'dark', 'contrast-light', 'contrast-dark']);
+  assert.deepEqual([...BASIC_THEMES, ...EXTRA_THEMES].map((t) => t.id).sort(), THEMES.map((t) => t.id).sort());
+});
 
 test('每套主题都有配色块，也没有多余块', () => {
   const defined = [...css.matchAll(/\[data-theme='([\w-]+)'\]\s*\{/g)].map((match) => match[1]);

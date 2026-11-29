@@ -84,7 +84,7 @@ export const setupMaintenance = ({ send, say, flash, refresh, guardBatch, openFo
         }
         say(res.message || '已采用新地址');
         flash(res.message || '已采用新地址', 'ok');
-        refresh();
+        refresh(res);
       });
       actions.append(adopt);
     }

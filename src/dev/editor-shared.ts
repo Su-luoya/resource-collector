@@ -26,7 +26,11 @@ export type PublishPreview = {
   icons: string[];
 };
 
+export type DeletionInfo = { id: string; at: number; count: number };
+
 export type ApiReply = {
+  syncedAt?: string;
+  deletion?: DeletionInfo | null;
   ok: boolean;
   message?: string;
   reason?: string;
@@ -68,7 +72,7 @@ export type Deps = {
   send: <T extends { ok: boolean } = ApiReply>(name: string, body?: unknown) => Promise<T>;
   say: (text: string, kind?: 'idle' | 'dirty' | 'bad') => void;
   flash: (message: string, tone?: ToastTone) => void;
-  refresh: () => void;
+  refresh: (reply: ApiReply) => void;
   /** 批量导入进行中时挡住其它入口：返回 false 表示已经弹过提示，调用方直接 return */
   guardBatch: (what: string) => boolean;
   openForm: (row: Draft | null, suggestedUrl?: string, isDraft?: boolean) => void;

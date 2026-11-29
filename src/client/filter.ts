@@ -7,11 +7,11 @@
 
 import { markdownItem } from './markdown';
 import { highlightPattern, highlightPieces, matchesQuery, parseQuery } from './search';
-import { compareNewest } from '../lib/ordering.mjs';
+import { searchOrder } from '../lib/ordering.mjs';
 
 const cards = Array.from(document.querySelectorAll<HTMLAnchorElement>('.card'));
-/** dev 里删/加卡片不刷页：每次重算都从 DOM 现取，别抱一份加载时的快照（否则删掉的卡会被 apply 重新算回计数） */
-const liveCards = () => cards.filter((card) => card.isConnected);
+/** 用当前显示顺序，复制、键盘与批选不能沿用搜索前的顺序。 */
+const liveCards = () => Array.from(document.querySelectorAll<HTMLAnchorElement>('#grid .card'));
 const chips = Array.from(document.querySelectorAll<HTMLButtonElement>('.chip[data-facet]'));
 /** 分区导航：记住原始地址，apply 时把当前筛选拼成 hash 带上，跨页不丢状态 */
 const navLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>('.section-link'));
@@ -89,21 +89,17 @@ function paint(pattern: RegExp | null) {
   }
 }
 
-/**
- * 排序：时间序（新的在前，同日期按标题）。
- * 每次都从 DOM 现取卡片重算，避免反复重排后顺序漂移。
- */
-function reorder() {
+function reorder(text: string) {
   if (!grid) return;
-  const ordered = [...liveCards()].sort((a, b) => {
-    const left = { added: a.dataset.added || '', title: hlText.get(a.querySelector<HTMLElement>('h2')!) || '' };
-    const right = { added: b.dataset.added || '', title: hlText.get(b.querySelector<HTMLElement>('h2')!) || '' };
-    return compareNewest(left, right);
-  });
+  const ordered = liveCards().map((card) => ({
+    card,
+    title: hlText.get(card.querySelector<HTMLElement>('h2')!) || '',
+    added: card.dataset.added || '',
+  })).sort(searchOrder(text));
   // 已经排好了就不动 DOM：比较对象是网格里现在的顺序，不是加载时那份静态数组
-  if (ordered.every((card, index) => grid.children[index] === slotOf(card))) return;
+  if (ordered.every(({ card }, index) => grid.children[index] === slotOf(card))) return;
   // 卡片外面包了一层 .card-slot（为了放「详情」链接，不能套在 <a> 里）：重排要搬整块
-  for (const card of ordered) grid.append(slotOf(card));
+  for (const { card } of ordered) grid.append(slotOf(card));
 }
 
 /**
@@ -126,7 +122,16 @@ function syncCounts(removed: HTMLAnchorElement) {
     const axis = chip.dataset.facet || '';
     if (!n || !axis) continue;
     const value = chip.dataset.value || '';
-    n.textContent = String(live.filter((card) => valuesOf(card, axis).includes(value)).length);
+    const count = live.filter((card) => valuesOf(card, axis).includes(value)).length;
+    n.textContent = String(count);
+    if (!count) {
+      chip.remove();
+      known[axis].delete(value);
+      picked[axis].delete(value);
+    }
+  }
+  for (const group of document.querySelectorAll('.facet-row, .facets')) {
+    if (!group.querySelector('.chip')) group.remove();
   }
 }
 
@@ -154,7 +159,7 @@ function apply() {
     if (show) n++;
   }
 
-  reorder();
+  reorder(parsed.text);
   paint(highlightPattern(parsed.text));
 
   shown.textContent = String(n);
@@ -290,6 +295,7 @@ document.addEventListener('keydown', (event) => {
   const typing =
     event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
 
+  if (!themeMenu.hidden || document.querySelector('dialog[open]')) return;
   if (event.key === '/' && !typing) {
     event.preventDefault();
     qInput.focus();
@@ -330,10 +336,13 @@ function applyTheme(value: string) {
     if (on) opt.setAttribute('aria-current', 'true');
     else opt.removeAttribute('aria-current');
   }
+  const extra = themeMenu.querySelector('.theme-more .is-active');
+  themeMenu.querySelector('summary')!.textContent = extra ? `更多配色 · ${extra.getAttribute('aria-label')}` : '更多配色';
 }
 
 function setThemeMenu(open: boolean) {
   themeMenu.hidden = !open;
+  if (!open) themeMenu.querySelector('details')!.open = false;
   themeBtn.setAttribute('aria-expanded', String(open));
 }
 
@@ -372,7 +381,10 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !themeMenu.hidden) setThemeMenu(false);
+  if (event.key === 'Escape' && !themeMenu.hidden) {
+    setThemeMenu(false);
+    themeBtn.focus();
+  }
 });
 
 // 跟随系统的用户，系统切明暗时立刻跟上，不用刷新。

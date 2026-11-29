@@ -432,6 +432,15 @@
   line-height: 1.6;
 }
 
+.dev-file-label {
+  display: block;
+  font-size: 13px;
+}
+
+.dev-file-label input {
+  max-width: 100%;
+}
+
 #dev-batch-urls {
   box-sizing: border-box;
   width: 100%;
@@ -1066,6 +1075,7 @@ body.dev-bar-open main {
 
 .dev-import-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;

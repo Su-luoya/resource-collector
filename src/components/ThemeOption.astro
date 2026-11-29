@@ -1,0 +1,13 @@
+---
+interface Props { theme: { id: string; label: string } }
+const { theme } = Astro.props;
+---
+<button class="theme-opt" type="button" data-theme-value={theme.id} aria-label={theme.label}>
+  {theme.id === 'auto' ? (
+    <span class="theme-tile theme-tile-auto">
+      <span class="theme-chip" data-theme="light"></span>
+      <span class="theme-chip" data-theme="dark"></span>
+      {theme.label}
+    </span>
+  ) : <span class="theme-tile" data-theme={theme.id}>{theme.label}</span>}
+</button>

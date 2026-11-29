@@ -1,0 +1,44 @@
+---
+import type { GetStaticPaths } from 'astro';
+import Catalog from '../../components/Catalog.astro';
+import Base from '../../layouts/Base.astro';
+import { TAGS, SECTIONS, SECTION_LABEL, navItems } from '../../lib/links';
+import { facetHref } from '../../lib/tags.mjs';
+import { base, SITE_NAME } from '../../lib/site';
+
+export const getStaticPaths = (() =>
+  TAGS.map((tag) => ({ params: { value: tag.value }, props: { tag } }))) satisfies GetStaticPaths;
+
+const { tag } = Astro.props;
+const rows = tag.rows;
+const sections = SECTIONS.filter((s) => rows.some((l) => l.section.includes(s.id)));
+const facetRows = [{
+  id: 'section', label: '分区', hint: `这一页只收标了「${tag.label}」的条目`,
+  values: sections.map((s) => ({
+    id: s.id, label: s.label, hint: s.hint,
+    count: rows.filter((l) => l.section.includes(s.id)).length,
+  })),
+}];
+---
+
+{tag.label ? (
+  <Catalog
+    heading={tag.label}
+    meta={`${rows.length} 条 · ${sections.length} 个分区 · 最近更新 ${rows[0]?.added ?? '—'}`}
+    placeholder={`在「${tag.label}」里搜索（多词用空格分隔）`}
+    nav={navItems()} facetRows={facetRows} cards={rows}
+  />
+) : (
+  <Base title={`选择标签 · ${SITE_NAME}`}>
+    <main class="detail">
+      <a class="detail-back" href={base}>← 返回全部</a>
+      <h1>请选择分区标签</h1>
+      <p>旧地址「{tag.value}」对应多个含义，选一个查看：</p>
+      <ul class="detail-list">
+        {tag.choices.map(({ sid, fid, label, count }) => <li>
+          <a href={facetHref(base, tag, sid, fid, tag.value)}>{SECTION_LABEL[sid]} · {label}（{count}）</a>
+        </li>)}
+      </ul>
+    </main>
+  </Base>
+)}

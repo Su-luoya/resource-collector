@@ -203,6 +203,28 @@ test('批量导入、相似候选与发布前差异：都只经 dev 接口，写
       assert.deepEqual(paper.section, ['lit']);
       assert.equal((await api('import-bookmarks', { commit: true, rows: [imported.drafts[1]] })).http, 400);
     });
+
+    await t.test('书签补分类只改草稿；与已就绪条目一次写入，坏地址不会被悄悄丢掉', async () => {
+      const html = '<DT><A HREF="https://arxiv.org/abs/2">另一篇论文</A>' +
+        '<DT><A HREF="https://fixture.invalid/a">书签原标题</A>';
+      const { drafts: [ready, pending] } = await api('import-bookmarks', { html });
+      const commit = (rows) => api('import-bookmarks', { commit: true, rows });
+      const posts = () => cloud.requests.filter((r) => r.method === 'POST' && r.table === 'links').length;
+      const before = posts();
+      assert.equal((await commit([ready, pending])).http, 400);
+      const reviewed = { ...pending, section: ['tools'], facets: { tools: { kind: 'tool' } } };
+      assert.equal((await api('batch-add', { rows: [reviewed], dryRun: true })).ok, true);
+      assert.equal((await commit([ready, { ...reviewed, url: 'bad url' }])).http, 400);
+      assert.equal(posts(), before);
+      const result = await commit([ready, reviewed, reviewed]);
+      assert.equal(result.ok, true, result.message);
+      assert.match(result.message, /已导入 2 条，跳过 1 条重复地址/);
+      assert.equal(posts(), before + 1);
+      assert.deepEqual(cloud.tables.links.get(reviewed.url), {
+        title: '书签原标题', url: pending.url, section: reviewed.section, facets: reviewed.facets,
+        desc: pending.desc, added: pending.added, unread: true,
+      });
+    });
   } finally {
     await server.stop();
   }

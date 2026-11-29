@@ -13,5 +13,19 @@ export const compareNewest = (a, b) => {
   return byTitle(a, b);
 };
 
+/** 前缀已由 parseQuery 剥掉；没有自由词时（含纯前缀查询）维持原时间序。 */
+export const searchOrder = (text) => {
+  const terms = text.toLowerCase().match(/\S+/g) ?? [];
+  if (!terms.length) return compareNewest;
+  const phrase = terms.join(' ');
+  const rank = (title) => {
+    const name = title.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (name === phrase) return 0;
+    if (terms.every((term) => name.includes(term))) return 1;
+    return terms.some((term) => name.includes(term)) ? 2 : 3;
+  };
+  return (a, b) => rank(a.title) - rank(b.title) || compareNewest(a, b);
+};
+
 /** 不改原数组 */
 export const sortLinks = (rows) => [...rows].sort(compareNewest);

@@ -7,6 +7,7 @@
 //   POST  api/meta      { url }                        → 抓目标页的 title / description
 //   POST  api/ai-draft  { url, current, overwrite }     → 本机 pi 依页面正文生成标题/简介/分区分类
 //   POST  api/edit      { action, ... }                → add | update | delete
+//   GET / POST api/last-deletion                       → 查看 / 恢复本机最近一次删除
 //   POST  api/batch-meta { urls }                      → 批量抓取草稿，不写文件
 //   POST  api/batch-add { rows }                       → 校验后一次写入整批资源
 //   POST  api/import-bookmarks { html } | { commit: true, rows }        → 浏览器书签文件：先出草稿，确认后一次写入
@@ -52,12 +53,12 @@ const json = (body: unknown, status = 200) =>
 const readRows = (): Resource[] => readCache().links;
 const taxonomy = () => JSON.parse(readFileSync(TAXONOMY, 'utf8'));
 
-const saved = async (client: ReturnType<typeof clientFor>, message: string) => {
+const saved = async (client: ReturnType<typeof clientFor>, message: string, fields: object = {}) => {
   try {
     const data = await refreshCache(client);
-    return json({ ok: true, message, total: data.links.length });
+    return json({ ok: true, message, total: data.links.length, syncedAt: data.syncedAt, ...fields });
   } catch (error) {
-    return json({ ok: true, message: `${message}（已写入云端，但刷新缓存失败，请运行 npm run sync：${(error as Error).message}）` });
+    return json({ ok: true, ...fields, message: `${message}（已写入云端，但刷新缓存失败，请运行 npm run sync：${(error as Error).message}）` });
   }
 };
 
@@ -89,15 +90,70 @@ const applyEdit = async (rows: Resource[], changes: unknown[], message: string, 
   return saved(client, message);
 };
 
-const applyDelete = async (previous: Resource) => {
-  const client = clientFor({ write: true });
+type Deletion = { id: string; at: number; rows: Resource[] };
+const deletionFile = resolve(ROOT, '.cache/last-deletion.json');
+const readDeletion = (): Deletion | null => {
   try {
-    await client.deleteLink(previous.url);
+    return readCache(deletionFile);
   } catch (error) {
-    return json({ ok: false, message: `写库失败：${(error as Error).message}` }, 502);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
-  return saved(client, `已删除：${previous.title}`);
 };
+const deletionInfo = (d: Deletion | null) => d && { id: d.id, at: d.at, count: d.rows.length };
+
+// 同一本地预览可能开了多个标签页，不允许旧撤销或旧批次顶掉更新的快照。
+let deletionBusy = false;
+const withDeletionLock = async (work: () => Promise<Response>) => {
+  if (deletionBusy) return json({ ok: false, message: '有删除或恢复正在进行，请稍后重试' }, 409);
+  deletionBusy = true;
+  try { return await work(); } finally { deletionBusy = false; }
+};
+
+const applyDelete = (previous: Resource, appendTo: unknown) => withDeletionLock(async () => {
+  const last = readDeletion();
+  if (appendTo !== undefined && (!last || appendTo !== last.id)) {
+    return json({ ok: false, message: '上次删除已变更，本次批量删除已停止' }, 409);
+  }
+  const client = clientFor({ write: true });
+  const next: Deletion = {
+    id: appendTo && last ? last.id : crypto.randomUUID(), at: Date.now(),
+    rows: [...(appendTo && last ? last.rows : []), previous],
+  };
+  // 先落本地备份再删；磁盘不可写时绝不动云端。DELETE 的返回行才是实际删除时的版本。
+  writeCache(next, deletionFile);
+  let deleted: Resource | null;
+  try {
+    deleted = await client.deleteLink(previous.url);
+  } catch (error) {
+    // 网络断开时 DELETE 可能已执行；只在能确认该行还在时回滚快照。
+    const live = await client.listLinks().catch(() => []);
+    if (live.some((row) => row.url === previous.url)) writeCache(last, deletionFile);
+    return json({ ok: false, message: `删除未确认，请刷新核对：${(error as Error).message}` }, 502);
+  }
+  if (!deleted) {
+    writeCache(last, deletionFile);
+    return json({ ok: false, message: `云端已没有这条：${previous.url}` }, 404);
+  }
+  next.rows[next.rows.length - 1] = deleted;
+  writeCache(next, deletionFile);
+  return saved(client, `已删除：${deleted.title}`, { deletion: deletionInfo(next) });
+});
+
+const restoreDeletion = (id: unknown) => withDeletionLock(async () => {
+  const snapshot = readDeletion();
+  if (!snapshot || snapshot.id !== id) return json({ ok: false, message: '恢复记录已变更，请查看最近一次删除' }, 409);
+  const client = clientFor({ write: true });
+  const occupied = new Set((await client.listLinks()).map((r) => urlKey(r.url)));
+  const missing = snapshot.rows.filter((r) => !occupied.has(urlKey(r.url)));
+  const { errors } = validateRows(missing, taxonomy());
+  if (errors.length) return json({ ok: false, message: '当前词表无法恢复这些资源，快照已保留', errors }, 400);
+  // 读完到写入之间仍可能发生并发新增；数据库 ON CONFLICT DO NOTHING 是最后一道保护。
+  const restored = await client.restoreLinks(missing);
+  const skipped = snapshot.rows.length - restored;
+  writeCache(null, deletionFile);
+  return saved(client, `已恢复 ${restored} 条，跳过 ${skipped} 条已有地址`, { restored, skipped });
+});
 
 /** 抓一个网页的 HTML：api/meta 与 api/ai-draft 共用，失败原因统一透给前端 */
 const fetchPage = async (url: string) => {
@@ -542,11 +598,10 @@ const handleImportBookmarks = async (request: Request) => {
     const occupied = new Set(rows.map((row) => urlKey(row.url)));
     const prepared = [];
     const missing = [];
-    for (const item of input) {
-      if (!item || typeof item !== 'object') continue;
-      const source = item as Record<string, unknown>;
-      const target = normUrl(source.url);
-      if (!target.url) continue;
+    for (const [index, item] of input.entries()) {
+      const source = item as Record<string, unknown> | null;
+      const target = normUrl(source?.url);
+      if (!source || !target.url) return json({ ok: false, message: `第 ${index + 1} 条：${target.error || 'URL 无效'}` }, 400);
       const key = urlKey(target.url);
       if (occupied.has(key)) continue;
       const section = Array.isArray(source.section) ? source.section : [];
@@ -569,7 +624,8 @@ const handleImportBookmarks = async (request: Request) => {
       return json({ ok: false, message: `还有 ${missing.length} 条没选分区`, missing }, 400);
     }
     if (!prepared.length) return json({ ok: false, message: '这些条目都已存在，没新增' }, 409);
-    return applyEdit(rows, prepared, `已导入 ${prepared.length} 条（都标为待看）`);
+    const skipped = input.length - prepared.length;
+    return applyEdit(rows, prepared, `已导入 ${prepared.length} 条${skipped ? `，跳过 ${skipped} 条重复地址` : ''}`);
   }
 
   const html = typeof body?.html === 'string' ? body.html : '';
@@ -636,7 +692,7 @@ const handleEdit = async (request: Request) => {
   if (action === 'add' && previous) return json({ ok: false, message: `这条已在库里：${previous.url}` }, 409);
   if (action !== 'add' && !previous) return json({ ok: false, message: `库里没有这条：${target.url}` }, 404);
   if (action === 'delete') {
-    return applyDelete(previous);
+    return applyDelete(previous, body.appendTo);
   }
 
   const replacement = previous ? (body.newUrl === undefined ? { url: previous.url } : normUrl(body.newUrl)) : target;
@@ -867,6 +923,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
   }
 
   try {
+    if (route === 'last-deletion' && method === 'GET') return json({ ok: true, deletion: deletionInfo(readDeletion()) });
+    if (route === 'last-deletion' && method === 'POST') return await restoreDeletion((await context.request.json())?.id);
     if (route === 'edit' && method === 'POST') return await handleEdit(context.request);
     if (route === 'batch-meta' && method === 'POST') return await handleBatchMeta(context.request);
     if (route === 'batch-add' && method === 'POST') return await handleBatchAdd(context.request);

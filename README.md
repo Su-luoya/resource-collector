@@ -6,7 +6,7 @@
 
 - 首页是全部条目的卡片墙，另有 10 个分区页：`/metrics/` 计量实证、`/ml/` 机器学习、`/finance/` 金融与宏观、`/invest/` 投资与理财、`/lit/` 文献搜索、`/data/` 数据、`/tools/` 工具、`/writing/` 写作与排版、`/ai/` AI 与 Agent、`/scholar/` 学者主页
 - 另有 `/links.json`（原始数据 API）与 `/rss.xml`（最新 40 条）
-- 搜索按空格分词，词序不限，可与分类筛选叠加；结果旁「复制这 N 条」按页面顺序复制成 Markdown
+- 搜索按空格分词，词序不限；搜索时标题完全匹配优先，其次是标题含关键词，最后是仅简介、分类等命中，同档按最新收录排序。不搜索仍是最新在前。筛选只展示有资源的选项；结果旁「复制这 N 条」按页面顺序复制成 Markdown
 
 ## 加一条资源
 
@@ -87,7 +87,7 @@
 | `ai` | `kind` 形态 | 单选 | `service` 模型 API 与算力平台、`nav` AI 导航与中转评测、`dir` 技能目录、`repo` 技能仓库 |
 | `scholar` | `field` 研究领域 | 多选 | `corporate`、`banking`、`asset`、`macro`、`metrics`、`ml`、`code` |
 
-判断依据是**资源的主体是什么**，不看页面长得像什么：包的官方文档站算该主题页的 `pkg`，讲怎么用这个包的教材才是 `doc`。分区之间平级——`data` 只放「数据本身」，金融宏观数据双挂 `finance`。`finance` 与研究向的定价库、论文、学术数据打交道，`invest` 只放把钱放出去时能直接用的东西（行情、申赎限额、筛选器、回测与计算器）；同一个工具既有研究用法又有实操入口时两头都挂。要加分区或取值，改 `taxonomy.json` 即可，页面路由与 chips 都由它生成。
+判断依据是**资源的主体是什么**，不看页面长得像什么：包的官方文档站算该主题页的 `pkg`，讲怎么用这个包的教材才是 `doc`。分区之间平级——`data` 只放「数据本身」，金融宏观数据双挂 `finance`。`finance` 与研究向的定价库、论文、学术数据打交道，`invest` 只放把钱放出去时能直接用的东西（行情、申赎限额、筛选器、回测与计算器）；同一个工具既有研究用法又有实操入口时两头都挂。要加分区或取值，改 `taxonomy.json` 即可，页面路由与 chips 都由它生成。同代号、同名的标签共享取值页，例如 Python 的 `/t/python/`；同代号但不同名的标签直接跳到对应分区的筛选结果（如「通用库」到 `tools/#kind=lib`）。原来的歧义取值页保留为选择页。
 
 ## 命令
 
@@ -136,11 +136,12 @@ src/
     icon-cache.mjs     图标失败缓存：取不到的域名 30 天内不重试
     storage.mjs        Supabase Storage 封装：图标上传 / 公开地址 / 下载（不带 node 内建）
     icon-sync.mjs      构建期把库里引用的图标从 Storage 下到 public/icons/（派生物，git-ignored）
+    tags.mjs           取值索引：同代号同名的标签跨区合并，歧义标签回各自分区
   components/Catalog.astro  首页与分区页共用骨架：导航、chips、卡片墙、dev 表单
   client/filter.ts     分面筛选、搜索高亮、排序、最近 7 天、待看开关
-  pages/               index.astro、[section].astro（10 个分区页，路由由 taxonomy 生成）、l/[slug].astro、links.json.ts、rss.xml.ts
+  pages/               index.astro、[section].astro（10 个分区页，路由由 taxonomy 生成）、t/[value].astro（跨分区取值页）、l/[slug].astro、links.json.ts、rss.xml.ts
   dev/                 仅 dev：editor.ts（增删改 / 批量导入 / 发布预览 / 查重）、task.ts、toast.ts、command-palette.ts
-  middleware.ts        仅 dev 的 /api/{meta,ai-draft,batch-meta,batch-add,duplicates,duplicates-scan,edit,status,publish-preview,maintenance,recheck,publish,task}
+  middleware.ts        仅 dev 的 /api/{meta,ai-draft,batch-meta,batch-add,duplicates,duplicates-scan,import-bookmarks,edit,last-deletion,status,publish-preview,maintenance,recheck,publish,task}
 test/                  npm test
 scripts/               validate.mjs（check）、fetch-icons.mjs（抓图标传 Storage、清过期映射）、check-links.mjs（周检）
 ```
@@ -153,10 +154,10 @@ scripts/               validate.mjs（check）、fetch-icons.mjs（抓图标传 
 |---|---|
 | **＋ 新增** | 填 URL →「自动抓取标题与简介」；勾分区后按分区展开对应分类。已有同一页（含跟踪参数差异）会列候选，带 `utm_*` 时给「使用清理后的 URL」，只提示不阻断 |
 | **AI 生成** | 用本机 `pi`（`PI_BIN` 可覆盖）读抓到的正文，写标题、简介与分类，并列出依据的原文片段。越出词表的取值直接丢弃，正文太少就报错。默认只填空白字段，覆盖需二次确认 |
-| **批量导入** | 粘贴多行 URL（逗号也可），一次最多 20 条；先并发抓标题与简介，已存在或无效的单列原因，其余逐条确认分类后一次写入，可暂停或放弃 |
+| **批量导入** | 粘贴 URL（每批最多 20 条）或选择浏览器导出的书签 HTML。书签保留标题和地址，缺分类的在同一表单补完，与已就绪的一起写入；也可只导入已就绪的。预览、补填或放弃均不写库 |
 | **置顶** | 卡片上的 `☆` 点一下变 `★` 并立即写盘 |
 | **勾选** | 勾多条（Shift 连选）后可批量删除，或「全部打开」（浏览器会拦多余弹窗，提示条如实报数） |
-| **编辑 / 删除** | 悬停卡片右上角 `✎` / `✕`，删除后 12 秒内可撤销（撤销状态存 `sessionStorage`，重载不丢） |
+| **编辑 / 删除** | 悬停卡片右上角 `✎` / `✕`，删除后 12 秒内可快捷撤销；超过时限或重开预览，可点工具条「恢复上次删除」。本机 `.cache/last-deletion.json` 只保留最近一次单删或批删，恢复跳过已有地址 |
 | **查重** | 扫全库，只报能确定的三种重复：归一化 URL 相同、去跟踪参数后相同、同站点且标题相同；不自动合并 |
 | **链接维护** | 列出 `fail` 与待确认的重定向，可打开原站、单条复查、采用新地址；`warn` 只在卡片上显示角标 |
 | **发布** | 先出预览（新增/删除/修改分组、体检与图标变化），确认后按「同步 → 补图标 → 触发重建」三步打勾，可关掉对话框继续跑。发布不碰 git，最后一步是 `gh workflow run deploy.yml` |
@@ -164,7 +165,7 @@ scripts/               validate.mjs（check）、fetch-icons.mjs（抓图标传 
 
 破坏性动作不弹原生 `confirm`：第一次点把文案改成「确认…」，4 秒内再点才执行。成功/失败/可撤销都走右下角提示条（最多 4 条，失败带「重试」）。
 
-写库一律经 `api/edit`：写前整表校验，失败一个字节都不写；成功后刷新 `.cache/links.json` 并重载页面。
+单条编辑、批量导入和恢复都走本地预览的接口；写入成功后刷新 `.cache/links.json`。
 
 **这套东西只在 `npm run dev` 里存在**：`middleware.ts` 的 `/api/*` 首行 `if (!import.meta.env.DEV) return next()`，前端逻辑用 `import.meta.env.DEV` + 动态 `import('../dev/editor')` 包着，构建时整块摇掉（已核对 `dist/` 无痕迹）。线上是纯静态只读站。
 
@@ -173,6 +174,7 @@ scripts/               validate.mjs（check）、fetch-icons.mjs（抓图标传 
 ## 浏览页上的小工具（线上也有）
 
 - **最近 7 天**：有近 7 天新增条目时，顶部出现「最近 7 天新增 N 条 · 只看这些」，再点恢复；窗口滚动，不是自然周
+- **配色**：第一层是跟随系统、浅色、深色、高对比，其余在「更多配色」里，原有选择不变。
 - **搜索高亮**：标题与简介里命中的词包 `<mark>`，纯子串匹配，不影响筛选结果
 
 ## 部署

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { startFakeCloud } from './helpers/cloud.mjs';
-import { readCache, refreshCache } from '../src/lib/cloud-sync.mjs';
+import { readCache, refreshCache, writeCache } from '../src/lib/cloud-sync.mjs';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -194,6 +194,41 @@ test('dev 维护闭环：fail 优先、单条复查、URL 更新去重、状态�
     assert.equal(statuses()[warn], undefined);
     assert.equal(statuses()[moved]?.status, 'warn', '清理失败时，外键仍跟着新地址');
     assert.equal((await api('edit', { action: 'delete', url: moved })).ok, true);
+
+    await t.test('本机只保留最近一批删除；隔天恢复跳过已有地址，失败能重试', async () => {
+      const one = final + '/';
+      cloud.tables.links.get(one).desc = '删除时云端的版本'; // 比本机缓存新
+      const { deletion } = await api('edit', { action: 'delete', url: one });
+      assert.equal(deletion.count, 1);
+      const append = { action: 'delete', url: occupied, appendTo: deletion.id };
+      assert.equal((await api('last-deletion', { id: removed.deletion.id })).http, 409);
+      assert.equal((await api('edit', { ...append, appendTo: removed.deletion.id })).http, 409);
+      cloud.failNext('DELETE', 'links');
+      assert.equal((await api('edit', append)).http, 502);
+      assert.ok(cloud.tables.links.has(occupied));
+      assert.deepEqual((await api('last-deletion')).deletion, deletion);
+      const batch = (await api('edit', append)).deletion;
+      assert.equal(batch.id, deletion.id);
+      assert.equal(batch.count, 2);
+
+      const file = '.cache/last-deletion.json';
+      const snapshot = readCache(file);
+      const at = Date.now() - 86_400_000;
+      writeCache({ ...snapshot, at }, file);
+      assert.deepEqual((await api('last-deletion')).deletion, { ...batch, at });
+      const existing = occupied.slice(0, -1); // 同一个归一化地址，后来已重新收录
+      cloud.tables.links.set(existing, link('用户的新标题', existing));
+      cloud.failNext('POST', 'links');
+      assert.equal((await api('last-deletion', { id: batch.id })).ok, false);
+      assert.equal((await api('last-deletion')).deletion.count, 2);
+      const result = await api('last-deletion', { id: batch.id });
+      assert.deepEqual([result.restored, result.skipped], [1, 1]);
+      assert.equal(cloud.tables.links.get(one).desc, '删除时云端的版本');
+      assert.equal(cloud.tables.links.get(existing).title, '用户的新标题');
+      assert.ok(!urls().includes(occupied) && !urls().includes(moved));
+      assert.equal((await api('last-deletion')).deletion, null);
+      assert.equal((await api('last-deletion', { id: batch.id })).http, 409);
+    });
   } finally {
     await server.stop();
     await new Promise((resolve) => target.close(resolve));

@@ -6,6 +6,7 @@ import taxonomy from '../data/taxonomy.json';
 import { hostKey, validateRows } from './link-data.mjs';
 import { sortLinks } from './ordering.mjs';
 import { slugMap } from './slug.mjs';
+import { facetHref, tagGroups } from './tags.mjs';
 import { base } from './site';
 
 export type FacetValue = { id: string; label: string; hint?: string };
@@ -63,6 +64,7 @@ export const SECTION_LABEL: Record<string, string> = Object.fromEntries(
  * 数据来自 `.cache/links.json`，由 `npm run sync` 从 Supabase 拉下来（prebuild / predev 自动跑）。
  * 库是唯一事实源，所以这里不再解析 YAML，也不再容忍坏数据：直接在这里把不合规的行拦住。
  */
+export const syncedAt = cache.syncedAt;
 const rows = cache.links as unknown as Resource[];
 const { errors } = validateRows(rows, taxonomy);
 if (errors.length) throw new Error(`云端数据校验未通过：\n${errors.join('\n')}`);
@@ -101,11 +103,11 @@ export type FacetTag = {
   fid: string;
   value: string;
   label: string;
-  /** 分区页的筛选视图：`#轴=取值`，由 src/client/filter.ts 还原 */
   href: string;
+  scope: string;
 };
 
-/** 详情页的分类标签：每个取值都链到对应分区页的筛选视图，同一轴+取值跨分区只留第一个 */
+/** 同义标签只显示一次；同代号不同义的标签各回自己的分区。 */
 export const facetTags = (l: Resource): FacetTag[] => {
   const seen = new Set<string>();
   const tags: FacetTag[] = [];
@@ -114,21 +116,34 @@ export const facetTags = (l: Resource): FacetTag[] => {
     if (!def) continue;
     for (const f of def.facets) {
       for (const value of asList(l.facets?.[sid]?.[f.id])) {
-        const key = `${f.id}:${value}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        const group = TAG_BY_VALUE.get(value);
+        const href = facetHref(base, group, sid, f.id, value);
+        if (seen.has(href)) continue;
+        seen.add(href);
         tags.push({
           sid,
           fid: f.id,
           value,
           label: valueLabel(sid, f.id, value),
-          href: `${base}${sid}/#${encodeURIComponent(f.id)}=${encodeURIComponent(value)}`,
+          href,
+          scope: group?.label ? '全站' : def.label,
         });
       }
     }
   }
   return tags;
 };
+
+export type TagGroup = {
+  value: string;
+  label: string | null;
+  choices: { sid: string; fid: string; label: string; count: number }[];
+  rows: Resource[];
+};
+
+/** 全站每个分类取值下的条目（跨分区合并），/t/<value>/ 页与 sitemap 用 */
+export const TAGS: TagGroup[] = tagGroups(links, SECTIONS) as TagGroup[];
+export const TAG_BY_VALUE = new Map(TAGS.map((tag) => [tag.value, tag]));
 
 /** 卡片上的小标签：去掉徽标那条轴之后的其余分类 */
 export const tagLabels = (l: Resource, sid?: string): string[] => {
@@ -151,7 +166,9 @@ export const facetAttrs = (l: Resource, sid?: string): Record<string, string> =>
   return attrs;
 };
 
-export type FacetWithCount = FacetDef & { values: (FacetValue & { count: number })[] };
+export type FacetWithCount = Omit<FacetDef, 'values'> & {
+  values: (FacetValue & { count: number })[];
+};
 
 /** 某分区里各条轴的取值与计数，供筛选 chip 使用 */
 export const facetsFor = (sid: string, rows: Resource[] = sectionLinks(sid)): FacetWithCount[] => {

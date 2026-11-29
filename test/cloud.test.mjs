@@ -95,10 +95,20 @@ test('insertLinks 一个请求写一批行，不覆盖与缓存冲突的主键',
   assert.equal(calls[0].body[1].url, 'https://example.com/cd');
 });
 
+test('恢复遇到并发插入由数据库跳过，只数实际补回的行', async () => {
+  const calls = [];
+  const client = createClient({ url: 'https://x.invalid', key: 'k', fetchImpl: fakeFetch(calls, () => ({ status: 201, body: [{ url: link.url }] })) });
+  assert.equal(await client.restoreLinks([link, { ...link, url: 'https://x.invalid/exists' }]), 1);
+  assert.equal(calls.length, 1);
+  assert.equal(new URL(calls[0].url).searchParams.get('on_conflict'), 'url');
+  assert.equal(calls[0].prefer, 'resolution=ignore-duplicates,return=representation');
+});
+
 test('空数组什么都不写', async () => {
   const calls = [];
   const client = createClient({ url: 'https://x.supabase.co', key: 'k', fetchImpl: fakeFetch(calls) });
   await client.insertLinks([]);
+  assert.equal(await client.restoreLinks([]), 0);
   await client.upsertStatuses([]);
   await client.upsertIcons([]);
   assert.deepEqual(calls, []);
